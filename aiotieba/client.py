@@ -12,6 +12,7 @@ from .api import (
     add_bawu_blacklist,
     add_blacklist_old,
     add_post,
+    add_thread,
     agree,
     block,
     del_bawu,
@@ -97,6 +98,7 @@ from .api import (
     unfollow_forum,
     unfollow_user,
     ungood,
+    upload_picture,
 )
 from .api._classdef import UserInfo
 from .config import ProxyConfig, TimeoutConfig
@@ -145,6 +147,22 @@ def _force_websocket(func):
     awrapper.__name__ = func.__name__
 
     return awrapper
+
+
+def _append_image_tags(content: str, images: list[upload_picture.UploadPictureResult]) -> str:
+    tags = []
+    for image in images:
+        if not image.pic_id:
+            raise ValueError("Missing pic_id in upload result")
+        tags.append(
+            f"#(pic,{image.pic_id},{image.pic_info.origin_pic.width},{image.pic_info.origin_pic.height})"
+        )
+
+    if not tags:
+        return content
+    if not content:
+        return "\n".join(tags)
+    return f"{content}\n" + "\n".join(tags)
 
 
 class Client:
@@ -2415,9 +2433,87 @@ class Client:
 
         return await sign_growth.request_app(self._http_core, act_type="share_thread")
 
+    async def __upload_pictures(
+        self, fname: str, image_paths: list[str] | None, is_origin_image: bool
+    ) -> list[upload_picture.UploadPictureResult]:
+        if not image_paths:
+            return []
+
+        results = []
+        for image_path in image_paths:
+            result = await upload_picture.request(
+                self._http_core,
+                fname,
+                image_path,
+                is_origin_image=is_origin_image,
+            )
+            results.append(result)
+        return results
+
+    @handle_exception(BoolResponse, ok_log_level=logging.INFO)
+    async def add_thread(
+        self,
+        fname_or_fid: str | int,
+        /,
+        title: str,
+        content: str = "",
+        *,
+        image_paths: list[str] | None = None,
+        is_origin_image: bool = False,
+        is_private: bool = False,
+    ) -> BoolResponse:
+        """
+        发布主题帖
+
+        Args:
+            fname_or_fid (str | int): 要发帖的贴吧名或fid
+            title (str): 主题帖标题 留空则按无标题贴提交
+            content (str, optional): 正文内容
+            image_paths (list[str] | None, optional): 本地图片路径列表
+            is_origin_image (bool, optional): 是否按原图上传
+            is_private (bool, optional): 是否仅自己可见
+
+        Returns:
+            BoolResponse: 发帖是否成功
+        """
+
+        if isinstance(fname_or_fid, str):
+            fname = fname_or_fid
+            fid = await self.__get_fid(fname)
+        else:
+            fid = fname_or_fid
+            fname = await self.__get_fname(fid)
+
+        await self.__init_z_id()
+        await self.__init_tbs()
+        await self.__get_selfinfo_initNickname()
+
+        upload_results = await self.__upload_pictures(fname, image_paths, is_origin_image)
+        content = _append_image_tags(content, upload_results)
+        show_name = self._user.show_name
+
+        return await add_thread.request(
+            self._http_core,
+            fname,
+            fid,
+            title,
+            content,
+            show_name,
+            is_private=is_private,
+        )
+
     @handle_exception(BoolResponse, ok_log_level=logging.INFO)
     @_try_websocket
-    async def add_post(self, fname_or_fid: str | int, /, tid: int, content: str) -> BoolResponse:
+    async def add_post(
+        self,
+        fname_or_fid: str | int,
+        /,
+        tid: int,
+        content: str,
+        *,
+        image_paths: list[str] | None = None,
+        is_origin_image: bool = False,
+    ) -> BoolResponse:
         """
         回复主题帖
 
@@ -2425,6 +2521,8 @@ class Client:
             fname_or_fid (str | int): 要回复的主题帖所在贴吧的贴吧名或fid
             tid (int): 要回复的主题帖的tid
             content (str): 回复内容
+            image_paths (list[str] | None, optional): 本地图片路径列表
+            is_origin_image (bool, optional): 是否按原图上传
 
         Returns:
             BoolResponse: 回帖是否成功
@@ -2447,6 +2545,8 @@ class Client:
         await self.__init_sample_id()
         await self.__get_selfinfo_initNickname()
 
+        upload_results = await self.__upload_pictures(fname, image_paths, is_origin_image)
+        content = _append_image_tags(content, upload_results)
         show_name = self._user.show_name
 
         if self._ws_core.status == WsStatus.OPEN:
